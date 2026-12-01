@@ -138,6 +138,11 @@
       "path": "/writings/the-gigawatt-standard/",
       "file": "writings/the-gigawatt-standard/index.html",
       "title": "The Gigawatt Standard"
+    },
+    {
+      "path": "/writings/commitment-capacity/",
+      "file": "writings/commitment-capacity/index.html",
+      "title": "What Happens if Power Commitments Outlive Compute Contracts?"
     }
   ],
   "redirects": [
