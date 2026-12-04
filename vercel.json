@@ -1,8 +1,8 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
-  "installCommand": "npm ci --prefix savetheworld && npm ci --prefix officehours/ux-studio-screen-main",
-  "buildCommand": "npm run build --prefix savetheworld && npm run build --prefix officehours/ux-studio-screen-main && node scripts/build-site.mjs",
+  "installCommand": "npm ci --prefix savetheworld && npm ci --prefix officehours/ux-studio-screen-main && npm ci --prefix pipes",
+  "buildCommand": "npm run build --prefix savetheworld && npm run build --prefix officehours/ux-studio-screen-main && npm run build --prefix pipes && node scripts/build-site.mjs",
   "outputDirectory": "dist",
   "functions": {
     "api/amma/jobs.mjs": {
@@ -16,6 +16,11 @@
     }
   },
   "redirects": [
+    {
+      "source": "/pipes",
+      "destination": "/pipes/",
+      "permanent": true
+    },
     {
       "source": "/helloflow",
       "destination": "/helloflow/",

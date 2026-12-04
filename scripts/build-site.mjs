@@ -36,13 +36,14 @@ for (const file of await readdir(resolve(root, 'kwatnoskiapgov'))) {
     await cp(resolve(root, 'kwatnoskiapgov', file), resolve(output, 'kwatnoskiapgov', file));
   }
 }
+await cp(resolve(root, 'pipes/dist'), resolve(output, 'pipes'), { recursive: true });
 await cp(resolve(root, 'savetheworld/dist'), resolve(output, 'savetheworld'), { recursive: true });
 await cp(resolve(root, 'officehours/ux-studio-screen-main/out'), resolve(output, 'officehours'), { recursive: true });
 async function injectAnalytics(directory) {
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const path = resolve(directory, entry.name);
     if (entry.isDirectory()) await injectAnalytics(path);
-    else if (entry.name.endsWith('.html') && !path.includes('/stats/') && !path.includes('/loop/') && !path.includes('/UEPrototype/') && !path.includes('/ProviderTask/') && !path.includes('/blog11/')) {
+    else if (entry.name.endsWith('.html') && !path.includes('/stats/') && !path.includes('/loop/') && !path.includes('/UEPrototype/') && !path.includes('/ProviderTask/') && !path.includes('/blog11/') && !path.includes('/pipes/')) {
       const html = await readFile(path, 'utf8');
       if (!html.includes('/js/analytics.js')) await writeFile(path, html.replace('</head>', '  <script defer src="/js/analytics.js"></script>\n</head>'));
     }

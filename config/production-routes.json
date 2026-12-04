@@ -24,6 +24,11 @@
   ],
   "pages": [
     {
+      "path": "/pipes/",
+      "file": "pipes/index.html",
+      "title": "Raas Prop Builder"
+    },
+    {
       "path": "/",
       "file": "index.html",
       "title": "Yashaswi"
@@ -146,6 +151,11 @@
     }
   ],
   "redirects": [
+    {
+      "source": "/pipes",
+      "destination": "/pipes/",
+      "permanent": true
+    },
     {
       "source": "/helloflow",
       "destination": "/helloflow/",
