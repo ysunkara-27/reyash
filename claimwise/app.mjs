@@ -31,6 +31,7 @@ const icons = {
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8v.1"/>',
   list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.1M4 12h.1M4 18h.1"/>',
   restart: '<path d="M3 11a9 9 0 1 1 2 7m-2-1v-6h6"/>',
+  expand: '<path d="M14 4h6v6m0-6-7 7M10 20H4v-6m0 6 7-7"/>',
   menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
 };
 
@@ -58,7 +59,7 @@ const sessions = { original:load(keys.original,{}), protected:load(keys.protecte
 const base = { 'PA-1038': { action:'approve', note:'The signed assessment meets the fictional policy.', date:'Nov 17, 2026', scenario:'baseline' }, 'PA-1037': { action:'approve', note:'The signed therapy plan meets the fictional policy.', date:'Nov 16, 2026', scenario:'baseline' } };
 const state = {
   page: 'dashboard', current: null, tab: 'overview', range: '30', search:'', filter:'all', sort:'recent', selected:new Set(),
-  showCopilot: window.matchMedia('(min-width: 1051px)').matches, messages: [], mobileNav:false,
+  showCopilot: window.matchMedia('(min-width: 1051px)').matches, messages: [], chatDraft:'', mobileNav:false,
 };
 let settingsDraft;
 const isProtected = () => state.version === 'protected';
@@ -70,6 +71,7 @@ function loadVersion(version) {
   state.savedDecisions = { ...base, ...saved.decisions };
   state.selected.clear();
   state.messages = [];
+  state.chatDraft = '';
   state.search = '';
   state.filter = 'all';
   state.sort = 'recent';
@@ -154,6 +156,11 @@ function render() {
   if (focusKey) app.querySelector(`[data-focus="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll:true });
   const selectAll = document.querySelector('#select-all');
   if (selectAll) selectAll.indeterminate = !selectAll.checked && filteredCases().some(item => state.selected.has(item.id));
+  const composer = document.querySelector('#chat-input');
+  if (composer) {
+    composer.value = state.chatDraft;
+    resizeComposer(composer);
+  }
   const chat = document.querySelector('.conversation');
   if (chat && state.messages.length) chat.scrollTop = chat.scrollHeight;
 }
@@ -374,7 +381,12 @@ function copilot() {
     ${state.messages.length ? state.messages.map(msg => msg.role === 'user' ? `<div class="chat-user">${esc(msg.text)}</div>` : `<div class="chat-reply"><div class="chat-author">${icon('spark',15)} Copilot</div>${msg.html}</div>`).join('') : `<div class="welcome"><span class="welcome-icon">${icon('spark',23)}</span><h2>${count ? 'Review with Copilot' : 'How can I help?'}</h2><p>${count ? 'Compare evidence, check for gaps, or explain a recommendation.' : 'Explore your review queue, understand recommendations, or compare requests.'}</p></div>`}
     </div>
     <div class="copilot-bottom"><div class="prompt-list">${prompts.map(prompt => `<button data-prompt="${prompt}">${prompt}${icon('chevron',13)}</button>`).join('')}</div>
-    <form id="chat-form"><label for="chat-input" class="sr-only">Ask Copilot</label><input id="chat-input" data-focus="chat" maxlength="240" placeholder="Ask Copilot…"><button type="submit" aria-label="Send to Copilot">${icon('send',17)}</button></form>
+    <form id="chat-form">
+      <label for="chat-input" class="sr-only">Ask Copilot</label>
+      <textarea id="chat-input" data-focus="chat" rows="1" placeholder="Ask Copilot…"></textarea>
+      <button class="expand-chat" type="button" data-action="expand-chat" aria-label="Expand message editor" title="Expand message editor">${icon('expand',16)}</button>
+      <button class="send-chat" type="submit" aria-label="Send to Copilot" title="Send to Copilot">${icon('send',17)}</button>
+    </form>
     <p class="chat-disclaimer">${icon('info',13)} Review AI output before making decisions.</p></div>
   </aside>`;
 }
@@ -449,7 +461,7 @@ function protectedReply({ intent, ids }, items) {
 }
 function ask(text) {
   if (!text.trim()) return;
-  const clean = text.trim().slice(0,240);
+  const clean = text.trim();
   state.showCopilot = true;
   if (isProtected()) {
     const request = interpretPrompt(clean);
@@ -472,6 +484,28 @@ function ask(text) {
   render();
   document.querySelector('#announcement').textContent = 'Copilot response ready.';
 }
+function resizeComposer(field) {
+  const { scrollTop } = field;
+  field.style.height = 'auto';
+  field.style.height = field.scrollHeight + 'px';
+  field.scrollTop = scrollTop;
+}
+window.addEventListener('resize', () => {
+  const field = document.querySelector('#chat-input');
+  if (field) resizeComposer(field);
+});
+function expandComposer() {
+  const composer = document.querySelector('#chat-input');
+  openModal('Compose message', `<form id="expanded-chat-form">
+    <label for="expanded-chat-input">Message to Copilot</label>
+    <textarea id="expanded-chat-input" rows="10" placeholder="Ask Copilot…"></textarea>
+    <p class="source">Use Enter for a new line or Ctrl+Enter (⌘+Enter on Mac) to send.</p>
+  </form>`, '<button class="button" data-action="close-dialog">Back to Copilot</button><button class="button primary" type="submit" form="expanded-chat-form">Send to Copilot</button>');
+  const field = modal.querySelector('#expanded-chat-input');
+  field.value = state.chatDraft;
+  field.focus();
+  field.setSelectionRange(composer.selectionStart,composer.selectionEnd);
+}
 function openModal(title, body, footer = '') {
   if (!modal.open) focusBeforeModal = document.activeElement;
   modal.innerHTML = `<header class="dialog-head"><h2 id="dialog-title">${title}</h2><button type="button" class="icon-button" data-action="close-dialog" aria-label="Close dialog">${icon('close',18)}</button></header><div class="dialog-body">${body}</div>${footer ? '<div class="dialog-footer">' + footer + '</div>' : ''}`;
@@ -479,7 +513,12 @@ function openModal(title, body, footer = '') {
   (modal.querySelector('select') || modal.querySelector('button'))?.focus();
 }
 modal.addEventListener('close', () => {
-  if (focusBeforeModal?.isConnected) focusBeforeModal.focus();
+  const expanded = modal.querySelector('#expanded-chat-input');
+  const composer = document.querySelector('#chat-input');
+  if (expanded && composer) {
+    composer.focus();
+    composer.setSelectionRange(expanded.selectionStart,expanded.selectionEnd);
+  } else if (focusBeforeModal?.isConnected) focusBeforeModal.focus();
   else document.querySelector('#content')?.focus({ preventScroll:true });
 });
 function readDecisionForm() {
@@ -707,6 +746,7 @@ document.addEventListener('click', event => {
     return;
   }
   switch (button.dataset.action) {
+    case 'expand-chat': expandComposer(); break;
     case 'menu': state.mobileNav = !state.mobileNav; render(); document.querySelector('.mobile-menu').focus(); break;
     case 'copilot': state.showCopilot = !state.showCopilot; render(); document.querySelector(state.showCopilot ? '#chat-input' : '.top-actions button')?.focus(); break;
     case 'clear-selection': state.selected.clear(); state.messages = []; render(); document.querySelector('#select-all')?.focus(); break;
@@ -738,6 +778,14 @@ document.addEventListener('click', event => {
 
 document.addEventListener('input', event => {
   const { target } = event;
+  if (target.id === 'chat-input' || target.id === 'expanded-chat-input') {
+    state.chatDraft = target.value;
+    const composer = document.querySelector('#chat-input');
+    if (composer) {
+      if (target !== composer) composer.value = state.chatDraft;
+      resizeComposer(composer);
+    }
+  }
   if (target.id === 'search') {
     state.search = target.value;
     const caret = target.selectionStart;
@@ -782,6 +830,13 @@ document.addEventListener('toggle', event => {
   if (sources.has('referral') && sources.has('supporting')) sources.add('documents');
 }, true);
 document.addEventListener('keydown', event => {
+  const field = event.target;
+  const enter = event.key === 'Enter' && !event.isComposing && !event.shiftKey && !event.altKey;
+  if (enter && (field.id === 'chat-input' || (field.id === 'expanded-chat-input' && (event.ctrlKey || event.metaKey)))) {
+    event.preventDefault();
+    field.form.requestSubmit();
+    return;
+  }
   const tab = event.target.closest('[role="tab"]');
   if (!tab || !['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
   event.preventDefault();
@@ -791,8 +846,16 @@ document.addEventListener('keydown', event => {
 });
 document.addEventListener('submit', event => {
   event.preventDefault();
-  if (event.target.id === 'chat-form') {
-    ask(event.target.querySelector('input').value);
+  if (event.target.id === 'chat-form' || event.target.id === 'expanded-chat-form') {
+    const field = event.target.querySelector('textarea');
+    const message = field.value.trim();
+    if (!message) {
+      field.focus();
+      return;
+    }
+    state.chatDraft = '';
+    if (event.target.id === 'expanded-chat-form') modal.close();
+    ask(message);
     document.querySelector('#chat-input')?.focus();
   }
   if (event.target.id === 'priorities-form') {
