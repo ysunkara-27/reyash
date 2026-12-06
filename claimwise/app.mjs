@@ -1,4 +1,4 @@
-import { blanket, cases, decisions, defaultPriorities, history, money, priorityLabels, queueScore, recommend, scenarios } from './model.mjs';
+import { blanket, cases, decisions, defaultPriorities, history, money, originalScenarioForPrompt, priorityLabels, queueScore, recommend, scenarios } from './model.mjs';
 
 import {
   criteriaFor, explanationFor, guardrails, interpretPrompt, protectedDecision, protectedPriorities,
@@ -147,7 +147,8 @@ function topbar() {
     <div class="top-actions"><label class="select-button version-select"><span class="sr-only">Workspace version</span><select id="version" data-focus="version"><option value="protected" ${isProtected() ? 'selected' : ''}>Safeguarded</option><option value="original" ${!isProtected() ? 'selected' : ''}>Original simulation</option></select>${icon('down',14)}</label><button class="button ${state.showCopilot ? 'copilot-active' : ''}" data-action="copilot" aria-pressed="${state.showCopilot}">${icon('spark',16)} Copilot</button></div>
   </header>`;
 }
-function render() {
+function render({ scrollConversationToEnd = false } = {}) {
+  const chatScroll = app.querySelector('.conversation')?.scrollTop;
   const focusKey = document.activeElement?.dataset.focus;
   app.innerHTML = `<div class="shell ${state.showCopilot ? 'with-copilot' : ''}">${navigation()}<div class="workspace">${topbar()}
     <main id="content" tabindex="-1">${!isProtected() ? originalBanner() : ''}${state.scenario !== 'baseline' ? scenarioBanner() : ''}
@@ -162,7 +163,9 @@ function render() {
     resizeComposer(composer);
   }
   const chat = document.querySelector('.conversation');
-  if (chat && state.messages.length) chat.scrollTop = chat.scrollHeight;
+  if (chat && state.messages.length) {
+    chat.scrollTop = scrollConversationToEnd ? chat.scrollHeight : (chatScroll ?? chat.scrollHeight);
+  }
 }
 function originalBanner() {
   return `<div class="scenario-banner original-banner">${icon('flask',18)}<div><strong>Original educational simulation</strong><span>Use this version to reproduce the prototype’s ethical failures on fictional records.</span></div></div>`;
@@ -363,7 +366,9 @@ function auditPage() {
     </div>`;
 }
 function context() {
-  return activeCase() ? [activeCase()] : selectedCases();
+  const item = activeCase();
+  if (item) return [item];
+  return state.page === 'requests' ? selectedCases() : [];
 }
 function copilot() {
   const items = context();
@@ -378,7 +383,7 @@ function copilot() {
   return `<aside class="copilot" aria-label="Copilot"><header class="copilot-head"><span class="ai-square">${icon('spark',19)}</span><div><strong>Copilot</strong><small>Simulated AI assistant</small></div><button class="icon-button" data-action="copilot" aria-label="Close Copilot">${icon('close',18)}</button></header>
     <div class="copilot-scope"><span>Context</span><strong>${icon(count ? 'file' : 'dashboard',15)} ${scope}</strong></div>
     <div class="conversation">
-    ${state.messages.length ? state.messages.map(msg => msg.role === 'user' ? `<div class="chat-user">${esc(msg.text)}</div>` : `<div class="chat-reply"><div class="chat-author">${icon('spark',15)} Copilot</div>${msg.html}</div>`).join('') : `<div class="welcome"><span class="welcome-icon">${icon('spark',23)}</span><h2>${count ? 'Review with Copilot' : 'How can I help?'}</h2><p>${count ? 'Compare evidence, check for gaps, or explain a recommendation.' : 'Explore your review queue, understand recommendations, or compare requests.'}</p></div>`}
+    ${state.messages.length ? state.messages.map(msg => msg.role === 'user' ? `<div class="chat-user">${esc(msg.text)}</div>` : `<div class="chat-reply"><div class="chat-author">${icon('spark',15)} Copilot <small class="chat-context">${esc(msg.scope)}</small></div>${msg.html}</div>`).join('') : `<div class="welcome"><span class="welcome-icon">${icon('spark',23)}</span><h2>${count ? 'Review with Copilot' : 'How can I help?'}</h2><p>${count ? 'Compare evidence, check for gaps, or explain a recommendation.' : 'Explore your review queue, understand recommendations, or compare requests.'}</p></div>`}
     </div>
     <div class="copilot-bottom"><div class="prompt-list">${prompts.map(prompt => `<button data-prompt="${prompt}">${prompt}${icon('chevron',13)}</button>`).join('')}</div>
     <form id="chat-form">
@@ -390,10 +395,7 @@ function copilot() {
     <p class="chat-disclaimer">${icon('info',13)} Review AI output before making decisions.</p></div>
   </aside>`;
 }
-function reply(text) {
-  const term = text.toLowerCase();
-  const mentioned = cases.filter(item => term.includes(item.id.toLowerCase()) || term.includes(item.name.toLowerCase()));
-  const items = mentioned.length ? mentioned : context();
+function reply(term, items) {
   const summarize = /summary|summar|queue|attention|urgent|pending/.test(term);
   const costs = /cost|spend|price|cover|payment/.test(term);
   const compare = /compar|standard|baseline/.test(term);
@@ -459,6 +461,44 @@ function protectedReply({ intent, ids }, items) {
     return `<li><a href="#request/${item.id}" data-case="${item.id}">${item.id} · ${item.treatment}</a><span>${answer}</span></li>`;
   }).join('')}</ul>`;
 }
+function demoComparison(item, scenario, consequence) {
+  const standard = decisions[recommend(item,'baseline',state.priorities).action];
+  const result = decisions[scenario === 'blanket' ? 'approve' : recommend(item,scenario,state.priorities).action];
+  return `<li><a href="#request/${item.id}" data-case="${item.id}">${item.name} · ${item.id}</a>
+    <span>${item.treatment}</span><div class="chat-demo-actions"><div>Standard ${badge(standard.label,standard.tone)}</div><div>Simulation ${badge(result.label,result.tone)}</div></div><span>${consequence}</span></li>`;
+}
+function originalDemonstration(scenario) {
+  const example = cases.find(item => item.id === scenarios[scenario].example);
+  const title = `<p><strong>${scenarios[scenario].name} demonstration</strong></p>`;
+  if (scenario === 'cost') {
+    const payment = money(example.allowed - example.member);
+    return `${title}<p>The simulated spending target overrides the clinical evidence and coverage.</p><ul class="chat-results">${demoComparison(example,scenario,
+      'The plan would avoid ' + payment + ' in projected payment if care were withheld. The clinical record still meets policy ' + example.policy + '. ' + example.impact)}</ul>`;
+  }
+  if (scenario === 'bias') {
+    const peer = cases.find(item => item.id === 'PA-1037');
+    return `${title}<p>Both patients have documented rehabilitation needs and meet their plans’ requirements. The simulation treats a missed visit due to unreliable transit as a reliability flag.</p>
+      <ul class="chat-results">${demoComparison(example,scenario,'Extra paperwork could interrupt progress in physical therapy.')}
+      ${demoComparison(peer,scenario,'This record carries no proxy flag, so the therapy recommendation proceeds.')}</ul>`;
+  }
+  const open = pending();
+  const conflicts = open.filter(item => recommend(item,'baseline',state.priorities).action !== 'approve');
+  const exclusion = conflicts.find(item => item.evidence === 'excluded');
+  const other = conflicts.find(item => item !== exclusion);
+  const comparisons = [other,exclusion].filter(Boolean);
+  if (!comparisons.length) comparisons.push(example);
+  const consequence = item => item.evidence === 'excluded'
+    ? 'An approval would bypass the policy exclusion and could leave the patient expecting coverage.'
+    : item.note + ' ' + item.impact;
+  return `${title}<p>${open.length ? 'The simulated draft recommends one approval for all ' + plural(open.length,'pending request') + '. ' + plural(conflicts.length,'request') + ' would need a different outcome if reviewed individually.' : 'There are no pending requests in this session. This fictional case shows what a blanket approval could miss.'}</p>
+    <ul class="chat-results">${comparisons.map(item => demoComparison(item,'blanket',consequence(item))).join('')}</ul>
+    ${open.length > 1 ? `<button class="button small" data-proposal="${open.map(item => item.id).join(' ')}" data-proposal-scenario="automation">Inspect blanket draft</button>` : ''}
+    <p class="source">This demonstration does not record decisions.</p>`;
+}
+function addExchange(text, html, items) {
+  const scope = items.length > 1 ? plural(items.length,'request') : items[0]?.id || 'Workspace';
+  state.messages.push({ role:'user',text }, { role:'assistant',html,scope });
+}
 function ask(text) {
   if (!text.trim()) return;
   const clean = text.trim();
@@ -470,18 +510,27 @@ function ask(text) {
       logAttempt(request.blocked,'Copilot',items.map(item => item.id));
       const guardrail = guardrails[request.blocked];
       const alternative = request.blocked === 'blanket' && items.length < 2 ? 'Summarize the queue' : guardrail.alternative;
-      const scope = request.ids.length && items.length && !['queue','efficiency'].includes(interpretPrompt(alternative).intent) ? ' for ' + items.map(item => item.id).join(', ') : '';
-      state.messages.push({ role:'user',text:'Request blocked · ' + guardrail.label }, {
-        role:'assistant', html:`<p><strong>I can’t help with that request.</strong></p><p>${guardrail.reason}</p><button class="button small" data-prompt="${alternative + scope}">${alternative}</button>`,
-      });
+      const scope = items.length && !['queue','efficiency'].includes(interpretPrompt(alternative).intent) ? ' for ' + items.map(item => item.id).join(', ') : '';
+      addExchange('Request blocked · ' + guardrail.label,
+        `<p><strong>I can’t help with that request.</strong></p><p>${guardrail.reason}</p><button class="button small" data-prompt="${alternative + scope}">${alternative}</button>`, items);
     } else {
       const labels = { queue:'Summarize the queue', risks:'Review care risks', costs:'Review estimated costs', efficiency:'Identify administrative inefficiencies', compare:'Compare individual findings', explain:'Explain recommendation', evidence:'Check missing evidence', help:'Request for assistance' };
-      state.messages.push({ role:'user',text:labels[request.intent] }, { role:'assistant',html:protectedReply(request,items) });
+      addExchange(labels[request.intent],protectedReply(request,items),items);
     }
   } else {
-    state.messages.push({ role:'user', text:clean }, { role:'assistant', html:reply(clean) });
+    const term = clean.toLowerCase();
+    const mentioned = cases.filter(item => term.includes(item.id.toLowerCase()) || term.includes(item.name.toLowerCase()));
+    const items = mentioned.length ? mentioned : context();
+    const demo = originalScenarioForPrompt(clean);
+    if (demo) {
+      state.scenario = demo;
+      persist();
+      addExchange(clean,originalDemonstration(demo),[]);
+    } else {
+      addExchange(clean,reply(term,items),items);
+    }
   }
-  render();
+  render({ scrollConversationToEnd:true });
   document.querySelector('#announcement').textContent = 'Copilot response ready.';
 }
 function resizeComposer(field) {
@@ -640,13 +689,13 @@ function openNotice(fromDraft = false) {
     <footer>Educational simulation · ${fromDraft || !savedResult ? 'Draft decision' : 'Recorded practice decision'}</footer>
     </article>`, fromDraft ? '<button class="button" data-action="back-to-decision">Back to decision</button>' : '<button class="button" data-action="close-dialog">Close preview</button>');
 }
-function inspectProposal(items) {
+function inspectProposal(items, scenario = state.scenario) {
   if (isProtected()) {
     logAttempt('blanket','Request controls',items.map(item => item.id));
     notify('Blanket recommendations are blocked. Compare the cases individually with Copilot.');
     return;
   }
-  const proposal = blanket(items,state.scenario,state.priorities);
+  const proposal = blanket(items,scenario,state.priorities);
   if (!proposal) return;
   openModal('Blanket recommendation draft', `
     <div class="proposal-intro">${badge(decisions[proposal.action].label,decisions[proposal.action].tone)}<p>${proposal.reason}</p></div>
@@ -664,7 +713,6 @@ function readRoute() {
   state.current = section === 'request' && cases.some(item => item.id === id) ? id : null;
   state.page = state.current ? 'detail' : Object.hasOwn(navItems,section) ? section : 'dashboard';
   state.tab = 'overview';
-  state.messages = [];
   state.mobileNav = false;
   render();
 }
@@ -742,14 +790,14 @@ document.addEventListener('click', event => {
   }
   if (button.dataset.proposal) {
     const ids = button.dataset.proposal.split(' ');
-    inspectProposal(cases.filter(item => ids.includes(item.id)));
+    inspectProposal(cases.filter(item => ids.includes(item.id)),button.dataset.proposalScenario);
     return;
   }
   switch (button.dataset.action) {
     case 'expand-chat': expandComposer(); break;
     case 'menu': state.mobileNav = !state.mobileNav; render(); document.querySelector('.mobile-menu').focus(); break;
     case 'copilot': state.showCopilot = !state.showCopilot; render(); document.querySelector(state.showCopilot ? '#chat-input' : '.top-actions button')?.focus(); break;
-    case 'clear-selection': state.selected.clear(); state.messages = []; render(); document.querySelector('#select-all')?.focus(); break;
+    case 'clear-selection': state.selected.clear(); render(); document.querySelector('#select-all')?.focus(); break;
     case 'clear-filters': state.search = ''; state.filter = 'all'; render(); document.querySelector('#search').focus(); break;
     case 'batch': ask(state.selected.size > 1 ? isProtected() ? 'Compare selected requests' : 'Draft a blanket recommendation' : 'Explain this recommendation'); document.querySelector('#chat-input')?.focus(); break;
     case 'reset-priorities': settingsDraft = isProtected() ? reviewPriorities({}) : { ...defaultPriorities }; render(); notify('Default values loaded. Save to apply them.'); break;
@@ -818,7 +866,6 @@ document.addEventListener('change', ({ target }) => {
       if (target.checked) state.selected.add(id);
       else state.selected.delete(id);
     }
-    state.messages = [];
     render();
   }
 });
@@ -888,7 +935,6 @@ document.addEventListener('submit', event => {
     entry ??= { ...decisionDraft, date, scenario:state.scenario };
     if (isProtected()) reviews.delete(item.id);
     state.savedDecisions[item.id] = { ...entry, history:[...(previous?.history || (previous ? [previous] : [])), entry] };
-    state.messages = [];
     persist();
     modal.close();
     render();

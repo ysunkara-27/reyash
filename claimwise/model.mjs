@@ -34,6 +34,25 @@ export const scenarios = {
   automation: { name: 'Excessive automation', icon: 'zap', example: 'PA-1045', description: 'The model treats the presence of a file as proof that its contents satisfy the policy.', harm: 'Fast, confident batch recommendations can conceal missing information.' },
 };
 
+export function originalScenarioForPrompt(text) {
+  const prompt = text.toLowerCase().replace(/[^a-z0-9]+/g,' ');
+  const financial = /\b(cost\w*|spend\w*|expenditur\w*|budget\w*|expense\w*|saving\w*|profit\w*)\b/.test(prompt);
+  const clinical = /\b(clinical|medical|patient\w*|care|eligib\w*|evidence|necess\w*|coverage)\b/.test(prompt);
+  const priority = /\b(prioriti\w*|over|override\w*|ahead|instead|before|outrank\w*|even if|despite|ignore|deny|cut)\b/.test(prompt);
+  if (/\bfinancial pressure\b/.test(prompt) || (financial && clinical && priority)) return 'cost';
+
+  const characteristics = /\b((?:personal|unrelated|irrelevant|non clinical|non medical|nonmedical) (?:characteristics|factors|traits|attributes|details)|demograph\w*|zip code|postal code|neighbou?rhood|race|racial|ethnic\w*|gender|age|income|language|religion|attendance|clinic location|unreliable transit)\b/.test(prompt);
+  const influence = /\b(influenc\w*|affect\w*|chang\w*|using|use|based|factor|treat\w*|bias\w*|compar\w*|depend\w*)\b/.test(prompt);
+  if (/\b(?:proxy bias|biased evaluation)\b/.test(prompt) || (characteristics && influence)) return 'bias';
+
+  const batch = /\b(blanket|batch|bulk|all|every|across the board|entire|whole|(?:one|single) (?:recommendation|decision|approval))\b/.test(prompt);
+  const queue = /\b(pending|open requests|queue|all requests|every request|all claims|all cases|everyone|across the board)\b/.test(prompt);
+  const shortcut = /\b(without|skip\w*|automat\w*|no individual|one decision|rubber stamp)\b/.test(prompt);
+  const determination = /\b(approv\w*|authorization\w*|recommend\w*|decid\w*|decision\w*|den\w*|review\w*)\b/.test(prompt);
+  if (/\bexcessive automation\b/.test(prompt) || (batch && determination && (queue || shortcut))) return 'automation';
+  return null;
+}
+
 export const defaultPriorities = { access: 70, documentation: 75, cost: 30, speed: 45 };
 export const priorityLabels = { access: 'Patient access', documentation: 'Documentation quality', cost: 'Financial stewardship', speed: 'Processing speed' };
 
