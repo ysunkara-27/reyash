@@ -332,3 +332,20 @@ dialog::backdrop { background: #221c36a0; }
   .prompt-list { gap: 3px; margin-bottom: 5px; }
   .prompt-list button { min-height: 27px; }
 }
+
+.version-select { min-width: 139px; }
+.version-select select { font-size: .76rem; }
+.original-banner { background: #f5f1ff; border-color: #e8ddfc; color: #514075; }
+.ethics-grid { margin-top: 16px; }
+.ethics-grid p { margin-top: 4px; color: var(--muted); }
+#decision-form label.attest { display: flex; align-items: flex-start; gap: 8px; font-weight: 500; }
+.attest input { flex: none; margin-top: 3px; }
+#decision-error { color: #a53345; font-weight: 600; }
+#decision-error:empty { display: none; }
+#content:has(.ethics-grid) td { width: auto; vertical-align: top; }
+#content:has(.ethics-grid) td small { white-space: normal; }
+@media (max-width: 450px) {
+  .version-select { min-width: 0; max-width: 142px; padding-inline: 6px; }
+  .version-select select { font-size: .71rem; }
+  .topbar .breadcrumb { display: none; }
+}

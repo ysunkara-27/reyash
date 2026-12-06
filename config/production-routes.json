@@ -154,6 +154,11 @@
       "path": "/claimwise/",
       "file": "claimwise/index.html",
       "title": "clAIm — Prior authorization workspace"
+    },
+    {
+      "path": "/claim/",
+      "file": "claimwise/index.html",
+      "title": "clAIm — Prior authorization workspace"
     }
   ],
   "redirects": [
@@ -251,6 +256,11 @@
       "source": "/claimwise",
       "destination": "/claimwise/",
       "permanent": true
+    },
+    {
+      "source": "/claim",
+      "destination": "/claim/",
+      "permanent": true
     }
   ],
   "rewrites": [
@@ -301,6 +311,10 @@
     {
       "source": "/pujarinet/:path*",
       "destination": "/pujarinet/index.html"
+    },
+    {
+      "source": "/claim/",
+      "destination": "/claimwise/index.html"
     }
   ],
   "serverlessFiles": [

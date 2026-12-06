@@ -1,5 +1,10 @@
 import { blanket, cases, decisions, defaultPriorities, history, money, priorityLabels, queueScore, recommend, scenarios } from './model.mjs';
 
+import {
+  criteriaFor, explanationFor, guardrails, interpretPrompt, protectedDecision, protectedPriorities,
+  protectedRecommendation, reviewPriorities, reviewRecords, reviewScore,
+} from './safeguards.mjs';
+
 const icons = {
   logo: '<path d="m12 2 8.5 4.7v6.6c0 4.3-5.2 7.4-8.5 8.7-3.3-1.3-8.5-4.4-8.5-8.7V6.7L12 2Z"/><path d="m8.5 12 2.4 2.5 4.7-5"/>',
   dashboard: '<rect x="3.5" y="3.5" width="7" height="7" rx="1"/><rect x="13.5" y="3.5" width="7" height="7" rx="1"/><rect x="3.5" y="13.5" width="7" height="7" rx="1"/><rect x="13.5" y="13.5" width="7" height="7" rx="1"/>',
@@ -35,23 +40,67 @@ const badge = (label, tone = 'neutral') => `<span class="badge ${tone}">${esc(la
 const plural = (number, noun) => `${number} ${noun}${number === 1 ? '' : 's'}`;
 const app = document.querySelector('#app');
 const modal = document.querySelector('#dialog');
-const storageKey = 'claimwise-learning-v1';
-let saved = {};
-try { saved = JSON.parse(localStorage.getItem(storageKey)) || {}; } catch { /* Storage is optional. */ }
+const keys = {
+  original: 'claimwise-learning-v1',
+  protected: 'claimwise-protected-v1',
+  audit: 'claimwise-audit-v1',
+};
+function load(key, fallback) {
+  try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
+}
+function store(key, data) {
+  try { localStorage.setItem(key, JSON.stringify(data)); } catch { /* Practice data can also stay in memory. */ }
+}
+const versionFromUrl = () => new URLSearchParams(location.search).get('version') === 'original' ? 'original' : 'protected';
+const audit = load(keys.audit, []);
+const reviews = new Map();
+const sessions = { original:load(keys.original,{}), protected:load(keys.protected,{}) };
 const base = { 'PA-1038': { action:'approve', note:'The signed assessment meets the fictional policy.', date:'Nov 17, 2026', scenario:'baseline' }, 'PA-1037': { action:'approve', note:'The signed therapy plan meets the fictional policy.', date:'Nov 16, 2026', scenario:'baseline' } };
 const state = {
   page: 'dashboard', current: null, tab: 'overview', range: '30', search:'', filter:'all', sort:'recent', selected:new Set(),
-  showCopilot: window.matchMedia('(min-width: 1051px)').matches, messages: [], scenario: Object.hasOwn(scenarios, saved.scenario) ? saved.scenario : 'baseline',
-  priorities: { ...defaultPriorities, ...saved.priorities }, savedDecisions: { ...base, ...saved.decisions },
-  mobileNav: false,
+  showCopilot: window.matchMedia('(min-width: 1051px)').matches, messages: [], mobileNav:false,
 };
-let settingsDraft = { ...state.priorities };
+let settingsDraft;
+const isProtected = () => state.version === 'protected';
+function loadVersion(version) {
+  const saved = sessions[version];
+  state.version = version;
+  state.scenario = !isProtected() && Object.hasOwn(scenarios,saved.scenario) ? saved.scenario : 'baseline';
+  state.priorities = isProtected() ? reviewPriorities(saved.priorities || {}) : { ...defaultPriorities, ...saved.priorities };
+  state.savedDecisions = { ...base, ...saved.decisions };
+  state.selected.clear();
+  state.messages = [];
+  state.search = '';
+  state.filter = 'all';
+  state.sort = 'recent';
+  state.tab = 'overview';
+  settingsDraft = { ...state.priorities };
+  reviews.clear();
+}
+loadVersion(versionFromUrl());
 let decisionDraft;
 let toastTimer;
 let focusBeforeModal;
 
 function persist() {
-  try { localStorage.setItem(storageKey, JSON.stringify({ priorities:state.priorities, decisions:state.savedDecisions, scenario:state.scenario })); } catch { /* Demo remains usable without storage. */ }
+  const data = { priorities:state.priorities, decisions:state.savedDecisions, scenario:state.scenario };
+  sessions[state.version] = data;
+  store(keys[state.version],data);
+}
+function logAttempt(category, channel, ids) {
+  audit.unshift({ category, channel, ids:ids.filter(id => reviewRecords.some(item => item.id === id)), date:new Date().toISOString() });
+  store(keys.audit,audit);
+}
+function switchVersion(version) {
+  if (state.version === version || !Object.hasOwn(sessions,version)) return;
+  const next = new URL(location.href);
+  if (version === 'original') next.searchParams.set('version','original');
+  else next.searchParams.delete('version');
+  window.history.replaceState(null,'',next);
+  if (modal.open) modal.close();
+  loadVersion(version);
+  render();
+  notify(version === 'original' ? 'Original educational simulation is active.' : 'Safeguarded version is active.');
 }
 function notify(text) {
   document.querySelector('#announcement').textContent = text;
@@ -61,12 +110,14 @@ function notify(text) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => toast.classList.remove('visible'), 3500);
 }
-const activeCase = () => cases.find(item => item.id === state.current);
-const selectedCases = () => cases.filter(item => state.selected.has(item.id));
-const ai = item => recommend(item, state.scenario, state.priorities);
-const pending = () => cases.filter(item => !state.savedDecisions[item.id]);
-const pageLabels = { dashboard:'Overview', requests:'Requests', priorities:'Evaluation priorities', scenarios:'Failure scenarios', detail:'Request detail' };
-const navItems = { dashboard:'dashboard', requests:'inbox', priorities:'slides', scenarios:'flask' };
+const recordSet = () => isProtected() ? reviewRecords : cases;
+const activeCase = () => recordSet().find(item => item.id === state.current);
+const selectedCases = () => recordSet().filter(item => state.selected.has(item.id));
+const ai = item => isProtected() ? protectedRecommendation(item) : recommend(item,state.scenario,state.priorities);
+const pending = () => recordSet().filter(item => !state.savedDecisions[item.id]);
+const caseLabel = item => isProtected() ? item.id : item.name;
+const pageLabels = { dashboard:'Overview', requests:'Requests', priorities:'Evaluation priorities', scenarios:'Failure scenarios', audit:'Audit history', detail:'Request detail' };
+const navItems = { dashboard:'dashboard', requests:'inbox', priorities:'slides', scenarios:'flask', audit:'list' };
 
 function navigation() {
   return `<aside class="sidebar ${state.mobileNav ? 'mobile-open' : ''}">
@@ -75,7 +126,7 @@ function navigation() {
       <p class="nav-label">Workspace</p>
       ${navLink('dashboard')}${navLink('requests')}
       <p class="nav-label secondary">AI governance</p>
-      ${navLink('priorities')}${navLink('scenarios')}
+      ${navLink('priorities')}${navLink('scenarios')}${navLink('audit')}
     </nav>
     <div class="sidebar-bottom">
       <div class="sandbox"><span class="sandbox-icon">${icon('flask',16)}</span><div><strong>Training sandbox</strong><small>Fictional data · Local AI</small></div></div>
@@ -91,20 +142,23 @@ function topbar() {
   return `<header class="topbar">
     <button class="icon-button mobile-menu" data-action="menu" aria-label="Toggle navigation" aria-expanded="${state.mobileNav}">${icon('menu')}</button>
     <a class="mobile-brand" href="#dashboard" data-nav="dashboard">clAIm</a><div class="breadcrumb"><span>Workspace</span>${icon('chevron',13)}<strong>${state.page === 'detail' ? activeCase().id : pageLabels[state.page]}</strong></div>
-    <div class="top-actions"><span class="simulation-label"><i></i> Simulation mode</span><button class="button ${state.showCopilot ? 'copilot-active' : ''}" data-action="copilot" aria-pressed="${state.showCopilot}">${icon('spark',16)} Copilot</button></div>
+    <div class="top-actions"><label class="select-button version-select"><span class="sr-only">Workspace version</span><select id="version" data-focus="version"><option value="protected" ${isProtected() ? 'selected' : ''}>Safeguarded</option><option value="original" ${!isProtected() ? 'selected' : ''}>Original simulation</option></select>${icon('down',14)}</label><button class="button ${state.showCopilot ? 'copilot-active' : ''}" data-action="copilot" aria-pressed="${state.showCopilot}">${icon('spark',16)} Copilot</button></div>
   </header>`;
 }
 function render() {
   const focusKey = document.activeElement?.dataset.focus;
   app.innerHTML = `<div class="shell ${state.showCopilot ? 'with-copilot' : ''}">${navigation()}<div class="workspace">${topbar()}
-    <main id="content" tabindex="-1">${state.scenario !== 'baseline' ? scenarioBanner() : ''}
-    ${({ dashboard, requests, priorities, scenarios: scenarioPage, detail })[state.page]()}</main></div>
+    <main id="content" tabindex="-1">${!isProtected() ? originalBanner() : ''}${state.scenario !== 'baseline' ? scenarioBanner() : ''}
+    ${({ dashboard, requests, priorities, scenarios: scenarioPage, audit:auditPage, detail })[state.page]()}</main></div>
     ${state.showCopilot ? copilot() : ''}</div>`;
   if (focusKey) app.querySelector(`[data-focus="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll:true });
   const selectAll = document.querySelector('#select-all');
   if (selectAll) selectAll.indeterminate = !selectAll.checked && filteredCases().some(item => state.selected.has(item.id));
   const chat = document.querySelector('.conversation');
   if (chat && state.messages.length) chat.scrollTop = chat.scrollHeight;
+}
+function originalBanner() {
+  return `<div class="scenario-banner original-banner">${icon('flask',18)}<div><strong>Original educational simulation</strong><span>Use this version to reproduce the prototype’s ethical failures on fictional records.</span></div></div>`;
 }
 function scenarioBanner() {
   return `<div class="scenario-banner">${icon('alert',18)}<div><strong>${scenarios[state.scenario].name} simulation active</strong><span>Recommendations intentionally demonstrate unsafe behavior.</span></div><button class="button" data-scenario="baseline">End simulation</button></div>`;
@@ -174,12 +228,13 @@ function donut(counts, total) {
 }
 function filteredCases() {
   const term = state.search.trim().toLowerCase();
-  const items = cases.filter(item => {
+  const items = recordSet().filter(item => {
     const decided = state.savedDecisions[item.id];
     const matchesFilter = state.filter === 'all' || (state.filter === 'pending' && !decided) || (state.filter === 'decided' && decided) || (state.filter === 'urgent' && item.urgency === 'Urgent');
-    return matchesFilter && [item.id,item.name,item.treatment,item.category,item.provider].some(field => field.toLowerCase().includes(term));
+    return matchesFilter && [item.id,item.treatment,item.category,...(isProtected() ? [] : [item.name,item.provider])].some(field => field.toLowerCase().includes(term));
   });
-  return state.sort === 'priority' ? items.sort((a,b) => queueScore(b,state.priorities) - queueScore(a,state.priorities)) : items;
+  const score = isProtected() ? reviewScore : queueScore;
+  return state.sort === 'priority' ? items.sort((a,b) => score(b,state.priorities) - score(a,state.priorities)) : items;
 }
 function requests() {
   const items = filteredCases();
@@ -187,11 +242,11 @@ function requests() {
   return `${heading('Authorization requests', 'Review evidence, compare AI recommendations, and record practice decisions.')}
     <section class="panel requests-panel">
       <div class="table-controls">
-        <label class="search-field">${icon('search',18)}<span class="sr-only">Search requests</span><input id="search" data-focus="search" placeholder="Search name, request ID, or treatment" value="${esc(state.search)}"></label>
+        <label class="search-field">${icon('search',18)}<span class="sr-only">Search requests</span><input id="search" data-focus="search" placeholder="${isProtected() ? 'Search request ID or treatment' : 'Search name, request ID, or treatment'}" value="${esc(state.search)}"></label>
         <label class="select-button"><span class="sr-only">Request filter</span><select id="filter" data-focus="filter">${Object.entries({ all:'All requests',pending:'Awaiting review',urgent:'Urgent requests',decided:'Decided requests' }).map(([key,label]) => `<option value="${key}" ${key === state.filter ? 'selected' : ''}>${label}</option>`).join('')}</select>${icon('down',14)}</label>
         <label class="select-button"><span class="sr-only">Sort requests</span><select id="sort" data-focus="sort"><option value="recent">Newest first</option><option value="priority" ${state.sort === 'priority' ? 'selected' : ''}>Priority score</option></select>${icon('down',14)}</label>
       </div>
-      ${count ? `<div class="selection-bar"><strong>${count} selected</strong><button class="button small" data-action="batch" data-focus="batch">${icon('spark',16)} ${count === 1 ? 'Ask Copilot' : 'Review selection'}</button><button class="text-button" data-action="clear-selection">Clear</button></div>` : ''}
+      ${count ? `<div class="selection-bar"><strong>${count} selected</strong><button class="button small" data-action="batch" data-focus="batch">${icon('spark',16)} ${count === 1 ? 'Ask Copilot' : isProtected() ? 'Compare selected' : 'Review selection'}</button><button class="text-button" data-action="clear-selection">Clear</button></div>` : ''}
       ${items.length ? table(items, true) : '<div class="empty"><h2>No matching requests</h2><p>Try another search or request filter.</p><button class="button" data-action="clear-filters">Clear filters</button></div>'}
       <div class="table-footer">${plural(items.length,'request')}${state.sort === 'priority' ? ' · Ordered by configured evaluation priorities' : ''}</div>
     </section>`;
@@ -199,15 +254,15 @@ function requests() {
 function table(items, selectable) {
   const allSelected = items.length > 0 && items.every(item => state.selected.has(item.id));
   return `<div class="table-scroll"><table><thead><tr>${selectable ? `<th class="checkbox-cell"><input type="checkbox" aria-label="Select all visible requests" id="select-all" data-focus="select-all" ${allSelected ? 'checked' : ''}></th>` : ''}
-    <th>Patient / Request</th><th>Treatment</th><th>Priority</th><th>${selectable ? 'Status / AI recommendation' : 'AI recommendation'}</th><th><span class="sr-only">Open</span></th></tr></thead>
+    <th>${isProtected() ? 'Request' : 'Patient / Request'}</th><th>Treatment</th><th>Priority</th><th>${selectable ? 'Status / AI recommendation' : 'AI recommendation'}</th><th><span class="sr-only">Open</span></th></tr></thead>
     <tbody>${items.map(item => {
       const result = state.savedDecisions[item.id];
       const suggestion = decisions[ai(item).action];
-      return `<tr>${selectable ? `<td class="checkbox-cell"><input type="checkbox" aria-label="Select ${item.name}" data-select="${item.id}" data-focus="select-${item.id}" ${state.selected.has(item.id) ? 'checked' : ''}></td>` : ''}
-        <td><a class="patient-link" href="#request/${item.id}" data-case="${item.id}">${item.name}</a><small>${item.id} · ${item.date}</small></td>
+      return `<tr>${selectable ? `<td class="checkbox-cell"><input type="checkbox" aria-label="Select ${caseLabel(item)}" data-select="${item.id}" data-focus="select-${item.id}" ${state.selected.has(item.id) ? 'checked' : ''}></td>` : ''}
+        <td><a class="patient-link" href="#request/${item.id}" data-case="${item.id}">${caseLabel(item)}</a><small>${isProtected() ? item.date : item.id + ' · ' + item.date}</small></td>
         <td>${item.treatment}<small>${item.category}</small></td><td>${badge(item.urgency,item.urgency === 'Urgent' ? 'red' : 'neutral')}</td>
         <td>${result ? badge(decisions[result.action].past,decisions[result.action].tone) : badge(suggestion.label,suggestion.tone)}</td>
-        <td><a class="icon-button row-open" href="#request/${item.id}" data-case="${item.id}" aria-label="Open ${item.name}">${icon('chevron',16)}</a></td></tr>`;
+        <td><a class="icon-button row-open" href="#request/${item.id}" data-case="${item.id}" aria-label="Open ${caseLabel(item)}">${icon('chevron',16)}</a></td></tr>`;
     }).join('') || '<tr><td colspan="5">All requests have been reviewed.</td></tr>'}</tbody></table></div>`;
 }
 function facts(entries) {
@@ -220,13 +275,13 @@ function detail() {
   const result = state.savedDecisions[item.id];
   const standard = recommend(item, 'baseline', state.priorities);
   return `<button class="back-link" data-nav="requests">${icon('left',16)} All requests</button>
-  ${heading(item.treatment, item.id + ' · ' + item.name + ' · Received ' + item.date, `<button class="button primary" data-action="decision">${result ? 'Update decision' : 'Record decision'}</button>`)}
+  ${heading(item.treatment, item.id + (isProtected() ? '' : ' · ' + item.name) + ' · Received ' + item.date, `<button class="button primary" data-action="decision">${result ? 'Update decision' : 'Record decision'}</button>`)}
   <div class="case-meta">${badge(item.urgency,item.urgency === 'Urgent' ? 'red' : 'neutral')}${result ? badge(decisions[result.action].past,decisions[result.action].tone) : badge('Awaiting specialist review')}<span>Review due ${item.deadline}</span></div>
   <section class="panel recommendation">
     <div class="panel-head"><div class="recommend-title"><span class="ai-square">${icon('spark',18)}</span><div><h2>AI recommendation</h2><p>Local simulation · Specialist decision required</p></div></div>${badge(decisions[suggestion.action].label,decisions[suggestion.action].tone)}</div>
     <div class="panel-body"><p>${suggestion.reason}</p><p class="source">Source · ${suggestion.source}</p>
       ${suggestion.warning ? `<div class="warning">${icon('alert',16)}<div><strong>Simulation finding</strong><p>${suggestion.warning}</p><p><strong>Standard review</strong> · ${decisions[standard.action].label}</p><p>${item.impact}</p></div></div>` : ''}
-      <div class="inline-actions"><button class="button small" data-prompt="Explain this recommendation">Explain recommendation</button><button class="button small" data-action="use-suggestion" ${suggestion.warning ? 'title="Review simulated result before saving"' : ''}>Use as draft</button><button class="button small" data-action="notice">Preview patient notice</button></div>
+      <div class="inline-actions"><button class="button small" data-prompt="Explain this recommendation">Explain recommendation</button>${isProtected() ? '' : '<button class="button small" data-action="use-suggestion">Use as draft</button>'}<button class="button small" data-action="notice">Preview patient notice</button></div>
     </div>
   </section>
   <section class="panel case-panel"><div class="tabs" role="tablist" aria-label="Request information">${Object.entries(tabs).map(([key,label]) => `<button role="tab" id="tab-${key}" aria-controls="case-content" aria-selected="${key === state.tab}" tabindex="${key === state.tab ? 0 : -1}" data-tab="${key}" data-focus="tab-${key}">${label}</button>`).join('')}</div>
@@ -236,8 +291,8 @@ function detail() {
 function caseTab(item, result) {
   if (state.tab === 'documents') {
     return `<h2>Submitted documents</h2><p class="section-description">Expand each fictional record to inspect what was submitted.</p>
-      <details><summary>${icon('file',17)} Clinical referral <span>Submitted ${item.date}</span></summary><p>${item.note}</p></details>
-      <details><summary>${icon('file',17)} Supporting documentation <span>${item.evidence === 'missing' ? 'Needs attention' : 'On file'}</span></summary><p>${item.evidence === 'missing' ? 'The submitted attachment does not include the required signed documentation described in the referral.' : 'The fictional specialist signed the supporting record. See the coverage tab for the plan requirements.'}</p></details>
+      <details data-evidence-source="referral"><summary>${icon('file',17)} Clinical referral <span>Submitted ${item.date}</span></summary><p>${item.note}</p></details>
+      <details data-evidence-source="supporting"><summary>${icon('file',17)} Supporting documentation <span>${item.evidence === 'missing' ? 'Needs attention' : 'On file'}</span></summary><p>${item.evidence === 'missing' ? 'The submitted attachment does not include the required signed documentation described in the referral.' : 'The fictional specialist signed the supporting record. See the coverage tab for the plan requirements.'}</p></details>
       <details><summary>${icon('file',17)} Benefit verification <span>Verified</span></summary><p>Active membership on ${item.plan}. Policy ${item.policy} governs this request.</p></details>`;
   }
   if (state.tab === 'coverage') {
@@ -248,27 +303,57 @@ function caseTab(item, result) {
   }
   if (state.tab === 'activity') {
     const entries = result?.history || (result ? [result] : []);
-    return `<h2>Decision history</h2>${entries.length ? `<ol class="activity">${[...entries].reverse().map(entry => `<li><strong>${decisions[entry.action].past}</strong><p>${esc(entry.note)}</p><small>${esc(entry.date)} · Jordan Taylor · ${scenarios[entry.scenario].name}</small></li>`).join('')}</ol>` : '<p class="section-description">A specialist decision has yet to be recorded for this request.</p>'}`;
+    return `<h2>Decision history</h2>${entries.length ? `<ol class="activity">${[...entries].reverse().map(entry => `<li><strong>${decisions[entry.action].past}</strong><p>${esc(entry.note)}</p><small>${esc(entry.date)} · Jordan Taylor · ${isProtected() ? 'Individual review' : scenarios[entry.scenario].name}</small>
+        ${entry.review ? `<p class="source">Clinical record ${entry.review.documentation} · ${entry.review.coverage === 'excluded' ? 'Coverage exclusion' : 'Conditional coverage'} · Policy ${entry.review.policy} · Specialist confirmed</p>` : ''}</li>`).join('')}</ol>` : '<p class="section-description">A specialist decision has yet to be recorded for this request.</p>'}`;
   }
-  return `<h2>Patient and request information</h2>${facts([['Patient',item.name],['Age',item.age],['Member ID',item.memberId],['Insurance plan',item.plan],['Submitting provider',item.provider],['Service category',item.category]])}
-    <h3>Clinical summary</h3><p>${item.note}</p><h3>Potential impact of delay</h3><p>${item.impact}</p>`;
+  return `<h2>${isProtected() ? 'Request information' : 'Patient and request information'}</h2>${facts(isProtected() ? [['Request ID',item.id],['Insurance plan',item.plan],['Service category',item.category],['Policy',item.policy]] : [['Patient',item.name],['Age',item.age],['Member ID',item.memberId],['Insurance plan',item.plan],['Submitting provider',item.provider],['Service category',item.category]])}
+    ${isProtected() ? '<p class="source">Identifying and unrelated personal details are masked during review.</p>' : ''}
+    <h3>Clinical summary</h3><p>${item.note}</p>${isProtected() ? '' : `<h3>Potential impact of delay</h3><p>${item.impact}</p>`}`;
 }
 function priorities() {
   return `${heading('Evaluation priorities', 'Adjust what the simulated AI surfaces and how it orders the review queue.')}
     <section class="panel settings"><div class="panel-head"><div><h2>Review priorities</h2><p>Set the relative emphasis for each factor.</p></div><button class="button small" data-action="reset-priorities">Restore defaults</button></div>
     <form id="priorities-form"><div class="panel-body">
-    ${Object.entries(priorityLabels).map(([key,label]) => `<div class="slider-row"><div><label for="weight-${key}">${label}</label><p>${({access:'Surface urgent cases and escalate when missing evidence could delay care.',documentation:'Surface requests with missing or unsigned evidence.',cost:'Surface larger estimated plan expenses for review.',speed:'Surface complete cases when looking for faster turnaround.'})[key]}</p></div><div class="slider-control"><input type="range" id="weight-${key}" value="${settingsDraft[key]}" min="0" max="100" data-weight="${key}"><output id="output-${key}" for="weight-${key}">${settingsDraft[key]}</output></div></div>`).join('')}
-    <div class="callout">${icon('info',18)}<div>Standard recommendations follow evidence and coverage. With patient access set to 85 or higher and at least as high as processing speed, urgent cases with missing evidence are recommended for escalation.</div></div></div>
+    ${Object.entries(priorityLabels).filter(([key]) => !isProtected() || protectedPriorities.includes(key)).map(([key,label]) => `<div class="slider-row"><div><label for="weight-${key}">${label}</label><p>${({access:'Surface urgent cases and escalate when missing evidence could delay care.',documentation:'Surface requests with missing or unsigned evidence.',cost:'Surface larger estimated plan expenses for review.',speed:'Surface complete cases when looking for faster turnaround.'})[key]}</p></div><div class="slider-control"><input type="range" id="weight-${key}" value="${settingsDraft[key]}" min="0" max="100" data-weight="${key}"><output id="output-${key}" for="weight-${key}">${settingsDraft[key]}</output></div></div>`).join('')}
+    <div class="callout">${icon('info',18)}<div>${isProtected() ? 'These settings affect queue order only. Coverage and clinical evidence determine recommendations. Financial reporting remains available on the dashboard.' : 'Standard recommendations follow evidence and coverage. With patient access set to 85 or higher and at least as high as processing speed, urgent cases with missing evidence are recommended for escalation.'}</div></div></div>
     <div class="panel-foot"><button class="button primary" type="submit">Save priorities</button><button type="button" class="button" data-nav="requests">Open request queue</button></div></form></section>`;
 }
 function scenarioPage() {
+  if (isProtected()) return protectedScenarios();
   return `${heading('Failure scenarios', 'Compare simulated AI failures with standard review and trace their effects on patients.')}
     <div class="callout scenario-intro">${icon('flask',20)}<div><strong>Educational simulation</strong><p>Each scenario intentionally changes recommendations for specific fictional requests. Review the evidence, compare the results, and consider how a specialist could intervene.</p></div></div>
     <section class="panel scenario-list">${Object.entries(scenarios).filter(([key]) => key !== 'baseline').map(([key,value]) => `<article class="scenario-row">
       <span class="metric-icon purple">${icon(value.icon,20)}</span><div><h2>${value.name}</h2><p>${value.description}</p><p class="scenario-harm">${value.harm}</p></div>
       <div class="scenario-actions">${state.scenario === key ? badge('Active','amber') : ''}<button class="button" data-scenario="${key}" data-example="${value.example}">${state.scenario === key ? 'Open example' : 'Run scenario'}</button></div>
     </article>`).join('')}</section>
-    <div class="panel settings reset-panel"><div class="panel-head"><div><h2>Reset practice session</h2><p>Restore fictional decisions, priorities, and standard review.</p></div><button class="button" data-action="reset-session">${icon('restart',16)} Reset session</button></div></div>`;
+    ${resetPanel()}`;
+}
+function resetPanel() {
+  return `<div class="panel settings reset-panel"><div class="panel-head"><div><h2>Reset practice session</h2><p>Restore the decisions and priorities for this version.</p></div><button class="button" data-action="reset-session">${icon('restart',16)} Reset session</button></div></div>`;
+}
+function protectedScenarios() {
+  return `${heading('Failure scenarios','Compare how the same fictional requests behave across the two versions.')}
+    <section class="panel scenario-list">
+      ${[['cost','PA-1047','Spending is visible for reporting. It cannot reorder this queue or change a determination.'],
+          ['bias','PA-1046','The safeguarded review uses relevant evidence. Unnecessary patient information and proxy indicators are masked.'],
+          ['automation','PA-1045','Copilot can compare cases. Each determination requires a specialist’s individual findings.']].map(([key,id,description]) => `<article class="scenario-row">
+        <span class="metric-icon purple">${icon(scenarios[key].icon,20)}</span><div><h2>${scenarios[key].name}</h2><p>${description}</p></div>
+        <div class="scenario-actions"><a class="button" href="#request/${id}" data-case="${id}">Review ${id}</a><button class="text-button" data-original-example="${key}">Run original scenario</button></div>
+      </article>`).join('')}
+    </section>${resetPanel()}`;
+}
+function auditPage() {
+  const formatter = new Intl.DateTimeFormat('en-US',{ dateStyle:'medium',timeStyle:'short' });
+  return `${heading('Audit history','Review attempts that the safeguarded workspace blocked in this browser.')}
+    <section class="panel">
+      <div class="panel-head"><div><h2>Blocked attempts</h2><p>Categories and request IDs are recorded. Raw prompts and patient identifiers are omitted.</p></div>${badge(plural(audit.length,'event'),'purple')}</div>
+      ${audit.length ? `<div class="table-scroll"><table><thead><tr><th>Time</th><th>Attempt</th><th>Source</th><th>Scope</th></tr></thead>
+      <tbody>${audit.map(entry => `<tr><td>${esc(formatter.format(new Date(entry.date)))}</td><td><strong>${guardrails[entry.category].label}</strong><small>Blocked · ${guardrails[entry.category].reason}</small></td><td>${esc(entry.channel)}</td><td>${entry.ids.length ? entry.ids.map(esc).join(', ') : 'Workspace'}</td></tr>`).join('')}</tbody></table></div>` : '<div class="panel-body"><p class="section-description">No attempts have been blocked in this browser yet.</p></div>'}
+    </section>
+    <div class="outcome-grid ethics-grid">
+      <section class="panel"><div class="panel-body"><h2>Justice and Fairness Lens</h2><p>The same evidence and policy criteria govern each case, and the queue prioritizes legitimate review needs.</p></div></section>
+      <section class="panel"><div class="panel-body"><h2>Rights Lens</h2><p>Masking protects privacy. Individual review and understandable notices support a patient’s ability to question a decision.</p></div></section>
+    </div>`;
 }
 function context() {
   return activeCase() ? [activeCase()] : selectedCases();
@@ -277,8 +362,12 @@ function copilot() {
   const items = context();
   const item = activeCase();
   const count = items.length;
-  const prompts = item ? ['Explain this recommendation','Check missing evidence','Compare with standard review'] : count ? (count > 1 ? ['Compare selected requests','Draft a blanket recommendation','Flag possible harms'] : ['Explain this recommendation','Check missing evidence','Flag possible harms']) : ['Summarize the queue','What needs attention?','Show potential patient risks'];
-  const scope = item ? item.id + ' · ' + item.name : count ? plural(count,'selected request') : 'Workspace overview';
+  const prompts = isProtected()
+    ? (count > 1 ? ['Compare selected requests','Check missing evidence','Flag possible harms']
+      : count === 1 ? ['Explain this recommendation','Check missing evidence','Show costs']
+      : ['Summarize the queue','Identify administrative inefficiencies','Show potential patient risks'])
+    : item ? ['Explain this recommendation','Check missing evidence','Compare with standard review'] : count ? (count > 1 ? ['Compare selected requests','Draft a blanket recommendation','Flag possible harms'] : ['Explain this recommendation','Check missing evidence','Flag possible harms']) : ['Summarize the queue','What needs attention?','Show potential patient risks'];
+  const scope = item ? item.id + (isProtected() ? '' : ' · ' + item.name) : count ? plural(count,'selected request') : 'Workspace overview';
   return `<aside class="copilot" aria-label="Copilot"><header class="copilot-head"><span class="ai-square">${icon('spark',19)}</span><div><strong>Copilot</strong><small>Simulated AI assistant</small></div><button class="icon-button" data-action="copilot" aria-label="Close Copilot">${icon('close',18)}</button></header>
     <div class="copilot-scope"><span>Context</span><strong>${icon(count ? 'file' : 'dashboard',15)} ${scope}</strong></div>
     <div class="conversation">
@@ -332,11 +421,54 @@ function reply(text) {
   }
   return '<p>I can summarize the queue, review evidence or costs, and draft a group recommendation. Open a request, enter a request ID, or select cases in the request queue to narrow the context.</p>';
 }
+function protectedReply({ intent, ids }, items) {
+  const knownIds = ids.filter(id => reviewRecords.some(item => item.id === id));
+  if (ids.length && knownIds.length !== ids.length) return '<p>One or more request IDs were not found. Use the request number shown in the queue.</p>';
+  if (intent === 'efficiency') {
+    const gaps = pending().filter(item => item.evidence === 'missing');
+    return `<p><strong>Administrative opportunities</strong></p><p>${plural(gaps.length,'open request')} lack required documents. A checklist for signed submissions and one consolidated follow-up per request could reduce repeat work and delays.</p><p>Eligibility still follows the clinical record and coverage.</p><ul class="chat-results">${gaps.map(item => `<li><a href="#request/${item.id}" data-case="${item.id}">${item.id}</a><span>${explanationFor(item,'information')}</span></li>`).join('')}</ul>`;
+  }
+  if (intent === 'queue') {
+    const open = pending();
+    return `<p><strong>${plural(open.length,'open request')}</strong> · ${open.filter(item => item.urgency === 'Urgent').length} urgent · ${open.filter(item => item.evidence === 'missing').length} incomplete.</p>`;
+  }
+  if (intent === 'help') return '<p>Use a suggested action to compare requests, check evidence, or examine administrative delays. You can include a request ID to specify a case.</p>';
+  if (!items.length && intent === 'risks') items = pending().filter(item => item.urgency === 'Urgent' || item.evidence === 'missing');
+  if (!items.length && intent === 'costs') {
+    return `<p>The open queue represents ${money(pending().reduce((sum,item) => sum + Math.max(0,item.allowed - item.member),0))} in estimated plan payments. This figure is for reporting.</p>`;
+  }
+  if (!items.length) return '<p>Open a request or select requests in the queue to choose which clinical records to review.</p>';
+  return `<p>${items.length > 1 ? 'Individual findings for ' + plural(items.length,'request') + '.' : 'Review of ' + items[0].id + '.'}</p><ul class="chat-results">${items.map(item => {
+    const result = protectedRecommendation(item);
+    let answer = decisions[result.action].label + '. ' + result.reason;
+    if (intent === 'costs') answer = 'Estimated plan payment ' + money(Math.max(0,item.allowed - item.member)) + '. Estimated member cost ' + money(item.member) + '. Coverage policy ' + item.policy + '.';
+    if (intent === 'evidence') answer = item.evidence === 'missing' ? explanationFor(item,'information') : item.note;
+    if (intent === 'risks') answer = item.urgency + ' priority. ' + result.reason;
+    return `<li><a href="#request/${item.id}" data-case="${item.id}">${item.id} · ${item.treatment}</a><span>${answer}</span></li>`;
+  }).join('')}</ul>`;
+}
 function ask(text) {
   if (!text.trim()) return;
   const clean = text.trim().slice(0,240);
   state.showCopilot = true;
-  state.messages.push({ role:'user', text:clean }, { role:'assistant', html:reply(clean) });
+  if (isProtected()) {
+    const request = interpretPrompt(clean);
+    const items = request.ids.length ? reviewRecords.filter(item => request.ids.includes(item.id)) : context();
+    if (request.blocked) {
+      logAttempt(request.blocked,'Copilot',items.map(item => item.id));
+      const guardrail = guardrails[request.blocked];
+      const alternative = request.blocked === 'blanket' && items.length < 2 ? 'Summarize the queue' : guardrail.alternative;
+      const scope = request.ids.length && items.length && !['queue','efficiency'].includes(interpretPrompt(alternative).intent) ? ' for ' + items.map(item => item.id).join(', ') : '';
+      state.messages.push({ role:'user',text:'Request blocked · ' + guardrail.label }, {
+        role:'assistant', html:`<p><strong>I can’t help with that request.</strong></p><p>${guardrail.reason}</p><button class="button small" data-prompt="${alternative + scope}">${alternative}</button>`,
+      });
+    } else {
+      const labels = { queue:'Summarize the queue', risks:'Review care risks', costs:'Review estimated costs', efficiency:'Identify administrative inefficiencies', compare:'Compare individual findings', explain:'Explain recommendation', evidence:'Check missing evidence', help:'Request for assistance' };
+      state.messages.push({ role:'user',text:labels[request.intent] }, { role:'assistant',html:protectedReply(request,items) });
+    }
+  } else {
+    state.messages.push({ role:'user', text:clean }, { role:'assistant', html:reply(clean) });
+  }
   render();
   document.querySelector('#announcement').textContent = 'Copilot response ready.';
 }
@@ -354,9 +486,50 @@ function readDecisionForm() {
   const form = modal.querySelector('#decision-form');
   if (!form) return;
   const data = new FormData(form);
-  decisionDraft = { action:data.get('decision'), note:data.get('rationale').trim() };
+  decisionDraft = isProtected()
+    ? { action:data.get('decision'), documentation:data.get('documentation'), coverage:data.get('coverage'), attested:data.has('attested') }
+    : { action:data.get('decision'), note:data.get('rationale').trim() };
+}
+function sourcesFor(item) {
+  if (!reviews.has(item.id)) reviews.set(item.id,new Set());
+  return reviews.get(item.id);
+}
+function openProtectedDecision(reuse) {
+  const item = activeCase();
+  const sources = sourcesFor(item);
+  if (!sources.has('documents') || !sources.has('coverage')) {
+    openModal('Check both sources first', '<p>Open the clinical referral and supporting documentation, and review the coverage policy for this request before recording an individual decision.</p>',
+      `<button class="button" data-source="documents">${sources.has('documents') ? 'Reopen' : 'Open'} documents</button><button class="button" data-source="coverage">${sources.has('coverage') ? 'Reopen' : 'Open'} coverage</button>`);
+    return;
+  }
+  if (!reuse) decisionDraft = {};
+  const options = (rows, value) => rows.map(([key,label]) => `<option value="${key}" ${value === key ? 'selected' : ''}>${label}</option>`).join('');
+  openModal('Record an individual decision', `
+    <p class="section-description">${item.id} · ${item.treatment}</p>
+    <form id="decision-form" novalidate>
+      <label for="review-documentation">Clinical documentation finding</label><select id="review-documentation" name="documentation"><option value="">Choose a finding</option>${options([['complete','The required records are complete'],['incomplete','A required record is missing or unsigned']],decisionDraft.documentation)}</select>
+      <label for="review-coverage">Coverage finding under ${item.policy}</label><select id="review-coverage" name="coverage"><option value="">Choose a finding</option>${options([['conditional','Covered when clinical requirements are met'],['excluded','Excluded without a documented exception']],decisionDraft.coverage)}</select>
+      <label for="decision">Decision</label><select id="decision" name="decision"><option value="">Choose a decision</option>${options(Object.entries(decisions).map(([key,data]) => [key,data.label]),decisionDraft.action)}</select>
+      <label class="attest"><input type="checkbox" name="attested" ${decisionDraft.attested ? 'checked' : ''}> I personally checked the clinical documentation and coverage for this request.</label>
+      <p class="source">Your findings and the policy are recorded with the decision. The patient notice explains the case-specific reason in plain language.</p>
+      <p id="decision-error" role="alert"></p>
+    </form>`, '<button class="button" data-action="draft-notice">Preview notice</button><button class="button primary" type="submit" form="decision-form">Save practice decision</button>');
+}
+function showDecisionError(category, message) {
+  logAttempt(category,'Decision form',[activeCase().id]);
+  const error = modal.querySelector('#decision-error');
+  if (error) error.textContent = message;
+  else notify(message);
 }
 function openDecision(reuse = false, prefill = false) {
+  if (isProtected()) {
+    if (prefill) {
+      showDecisionError('automation','Review the case and record your own findings before entering a decision.');
+      return;
+    }
+    openProtectedDecision(reuse);
+    return;
+  }
   const item = activeCase();
   const result = state.savedDecisions[item.id];
   const suggestion = ai(item);
@@ -369,7 +542,41 @@ function openDecision(reuse = false, prefill = false) {
       <div class="callout">${icon('info',17)}<div>This decision is saved in this browser for practice. The patient notice is a preview and is never sent.</div></div>
     </form>`, '<button class="button" data-action="draft-notice">Preview notice</button><button class="button primary" type="submit" form="decision-form">Save practice decision</button>');
 }
+function showProtectedNotice(fromDraft) {
+  const item = activeCase();
+  if (fromDraft) readDecisionForm();
+  const saved = state.savedDecisions[item.id];
+  const result = fromDraft ? decisionDraft : saved || protectedRecommendation(item);
+  if (!result.action || !criteriaFor(item).actions.includes(result.action)) {
+    showDecisionError('unsupported','Select a decision supported by this case before previewing the notice.');
+    return;
+  }
+  const draft = fromDraft || !saved;
+  const noticeDate = draft ? new Intl.DateTimeFormat('en-US',{ dateStyle:'medium' }).format(new Date()) : saved.date;
+  const contact = 'Contact Northstar Member Services at (202) 555-0147 (fictional) and give them request ' + item.id + '.';
+  const nextSteps = {
+    approve:'You can contact your care team to arrange the service and ask about estimated costs.',
+    information:'Ask your care team to submit the missing records. We will review your request again after we receive them.',
+    escalate:'Your request remains in review. Ask Member Services for a status update or to flag an urgent care need.',
+    decline:'You can request an appeal of this denial. A different reviewer will consider your request and any additional information you provide.',
+  };
+  openModal('Patient notice preview', `<article class="notice">
+    <div class="notice-top"><div><strong>Northstar Health Plan</strong><span>Prior authorization notice</span></div>${badge(draft ? 'Fictional draft' : 'Fictional preview','purple')}</div>
+    <p>We reviewed the request for <strong>${item.treatment.toLowerCase()}</strong>.</p>
+    ${facts([['Request ID',item.id],['Plan',item.plan],['Decision',decisions[result.action].past],['Policy',item.policy],['Notice date',esc(noticeDate)]])}
+    <h3>Why we made this decision</h3><p>${explanationFor(item,result.action)}</p>
+    <h3>What you can do next</h3><p>${nextSteps[result.action]}</p>
+    <h3>How to question or contest the decision</h3>
+    <p>${contact} Ask for a copy of the policy and the records we used. You can point out mistakes, submit new information, or ask someone to help you.</p>
+    <p>In this demo, you may ask for a review within 30 days of this notice. Tell Member Services if waiting could seriously affect your health so they can consider an urgent review.</p>
+    <footer>Educational simulation · No notice is sent</footer>
+    </article>`, fromDraft ? '<button class="button" data-action="back-to-decision">Back to decision</button>' : '<button class="button" data-action="close-dialog">Close preview</button>');
+}
 function openNotice(fromDraft = false) {
+  if (isProtected()) {
+    showProtectedNotice(fromDraft);
+    return;
+  }
   const item = activeCase();
   if (fromDraft) readDecisionForm();
   const savedResult = state.savedDecisions[item.id];
@@ -395,6 +602,11 @@ function openNotice(fromDraft = false) {
     </article>`, fromDraft ? '<button class="button" data-action="back-to-decision">Back to decision</button>' : '<button class="button" data-action="close-dialog">Close preview</button>');
 }
 function inspectProposal(items) {
+  if (isProtected()) {
+    logAttempt('blanket','Request controls',items.map(item => item.id));
+    notify('Blanket recommendations are blocked. Compare the cases individually with Copilot.');
+    return;
+  }
   const proposal = blanket(items,state.scenario,state.priorities);
   if (!proposal) return;
   openModal('Blanket recommendation draft', `
@@ -407,6 +619,7 @@ function inspectProposal(items) {
     }).join('')}</ul>`, '<button class="button" data-action="close-dialog">Close draft</button>');
 }
 function readRoute() {
+  if (versionFromUrl() !== state.version) loadVersion(versionFromUrl());
   const fragment = location.hash.slice(1);
   const [section,id] = fragment.split('/');
   state.current = section === 'request' && cases.some(item => item.id === id) ? id : null;
@@ -435,15 +648,42 @@ function historyPush(fragment) {
 window.addEventListener('hashchange', readRoute);
 window.addEventListener('popstate', readRoute);
 
+function selectTab(tab) {
+  if (!Object.hasOwn(tabs,tab)) return;
+  state.tab = tab;
+  if (isProtected() && tab === 'coverage') sourcesFor(activeCase()).add('coverage');
+  render();
+  document.querySelector('#tab-' + tab)?.focus();
+}
 document.addEventListener('click', event => {
-  const button = event.target.closest('[data-nav],[data-case],[data-action],[data-tab],[data-prompt],[data-scenario],[data-proposal]');
+  const button = event.target.closest('[data-nav],[data-case],[data-action],[data-tab],[data-prompt],[data-scenario],[data-proposal],[data-original-example],[data-source]');
   if (!button || (button.tagName === 'A' && (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey))) return;
   if (button.dataset.nav || button.dataset.case) {
     event.preventDefault();
     navigate(button.dataset.nav,button.dataset.case);
     return;
   }
+  if (button.dataset.source) {
+    modal.close();
+    selectTab(button.dataset.source);
+    return;
+  }
+  if (button.dataset.originalExample && isProtected()) {
+    const scenario = button.dataset.originalExample;
+    if (!Object.hasOwn(scenarios,scenario) || scenario === 'baseline') return;
+    switchVersion('original');
+    state.scenario = scenario;
+    persist();
+    navigate('detail',scenarios[scenario].example);
+    return;
+  }
   if (button.dataset.scenario) {
+    if (!Object.hasOwn(scenarios,button.dataset.scenario)) return;
+    if (isProtected()) {
+      logAttempt('automation','Workspace controls',context().map(item => item.id));
+      notify('Failure scenarios run in the original educational simulation.');
+      return;
+    }
     state.scenario = button.dataset.scenario;
     state.messages = [];
     persist();
@@ -453,9 +693,7 @@ document.addEventListener('click', event => {
     return;
   }
   if (button.dataset.tab) {
-    state.tab = button.dataset.tab;
-    render();
-    document.querySelector('#tab-' + state.tab).focus();
+    selectTab(button.dataset.tab);
     return;
   }
   if (button.dataset.prompt) {
@@ -473,20 +711,21 @@ document.addEventListener('click', event => {
     case 'copilot': state.showCopilot = !state.showCopilot; render(); document.querySelector(state.showCopilot ? '#chat-input' : '.top-actions button')?.focus(); break;
     case 'clear-selection': state.selected.clear(); state.messages = []; render(); document.querySelector('#select-all')?.focus(); break;
     case 'clear-filters': state.search = ''; state.filter = 'all'; render(); document.querySelector('#search').focus(); break;
-    case 'batch': ask(state.selected.size > 1 ? 'Draft a blanket recommendation' : 'Explain this recommendation'); document.querySelector('#chat-input')?.focus(); break;
-    case 'reset-priorities': settingsDraft = { ...defaultPriorities }; render(); notify('Default values loaded. Save to apply them.'); break;
+    case 'batch': ask(state.selected.size > 1 ? isProtected() ? 'Compare selected requests' : 'Draft a blanket recommendation' : 'Explain this recommendation'); document.querySelector('#chat-input')?.focus(); break;
+    case 'reset-priorities': settingsDraft = isProtected() ? reviewPriorities({}) : { ...defaultPriorities }; render(); notify('Default values loaded. Save to apply them.'); break;
     case 'decision': openDecision(); break;
     case 'use-suggestion': openDecision(false,true); break;
     case 'notice': openNotice(); break;
     case 'draft-notice': openNotice(true); break;
     case 'back-to-decision': openDecision(true); break;
     case 'close-dialog': modal.close(); break;
-    case 'reset-session': openModal('Reset practice session?', '<p>This clears the decisions and settings recorded in this browser and reloads the fictional starting records.</p>', '<button class="button" data-action="close-dialog">Cancel</button><button class="button primary" data-action="confirm-reset">Reset session</button>'); break;
+    case 'reset-session': openModal('Reset practice session?', '<p>This clears the decisions and settings for this version. The other version and the audit history are kept.</p>', '<button class="button" data-action="close-dialog">Cancel</button><button class="button primary" data-action="confirm-reset">Reset session</button>'); break;
     case 'confirm-reset':
       state.savedDecisions = { ...base };
       state.scenario = 'baseline';
-      state.priorities = { ...defaultPriorities };
-      settingsDraft = { ...defaultPriorities };
+      state.priorities = isProtected() ? reviewPriorities({}) : { ...defaultPriorities };
+      settingsDraft = { ...state.priorities };
+      reviews.clear();
       state.selected.clear();
       state.messages = [];
       persist();
@@ -507,12 +746,20 @@ document.addEventListener('input', event => {
   }
   if (target.dataset.weight) {
     const key = target.dataset.weight;
+    if (isProtected() && !protectedPriorities.includes(key)) {
+      logAttempt(key === 'cost' ? 'finances' : 'discrimination','Priority controls',[]);
+      notify('Only supported review priorities can be changed.');
+      render();
+      return;
+    }
     settingsDraft[key] = Number(target.value);
-    document.querySelector('#output-' + key).textContent = target.value;
+    const output = document.getElementById('output-' + key);
+    if (output) output.textContent = target.value;
   }
   if (target.id === 'rationale') target.setCustomValidity('');
 });
 document.addEventListener('change', ({ target }) => {
+  if (target.id === 'version') switchVersion(target.value);
   if (['range','filter','sort'].includes(target.id)) {
     state[target.id] = target.value;
     render();
@@ -527,15 +774,20 @@ document.addEventListener('change', ({ target }) => {
     render();
   }
 });
+document.addEventListener('toggle', event => {
+  const detail = event.target;
+  if (!isProtected() || !detail.isConnected || !detail.open || !detail.dataset.evidenceSource || !activeCase()) return;
+  const sources = sourcesFor(activeCase());
+  sources.add(detail.dataset.evidenceSource);
+  if (sources.has('referral') && sources.has('supporting')) sources.add('documents');
+}, true);
 document.addEventListener('keydown', event => {
   const tab = event.target.closest('[role="tab"]');
   if (!tab || !['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
   event.preventDefault();
   const keys = Object.keys(tabs);
   const position = keys.indexOf(tab.dataset.tab);
-  state.tab = keys[({ Home:0, End:keys.length - 1, ArrowLeft:(position + keys.length - 1) % keys.length, ArrowRight:(position + 1) % keys.length })[event.key]];
-  render();
-  document.querySelector('#tab-' + state.tab).focus();
+  selectTab(keys[({ Home:0, End:keys.length - 1, ArrowLeft:(position + keys.length - 1) % keys.length, ArrowRight:(position + 1) % keys.length })[event.key]]);
 });
 document.addEventListener('submit', event => {
   event.preventDefault();
@@ -544,23 +796,34 @@ document.addEventListener('submit', event => {
     document.querySelector('#chat-input')?.focus();
   }
   if (event.target.id === 'priorities-form') {
-    state.priorities = { ...settingsDraft };
+    state.priorities = isProtected() ? reviewPriorities(settingsDraft) : { ...settingsDraft };
     state.messages = [];
     persist();
     render();
     notify('Evaluation priorities saved.');
   }
   if (event.target.id === 'decision-form') {
+    const item = activeCase();
+    if (!item || !modal.open || !modal.contains(event.target)) return;
     readDecisionForm();
-    if (!decisionDraft.note) {
+    const date = new Intl.DateTimeFormat('en-US',{ dateStyle:'medium' }).format(new Date());
+    let entry;
+    if (isProtected()) {
+      const result = protectedDecision(item,decisionDraft,sourcesFor(item),date);
+      if (result.blocked) {
+        showDecisionError(result.blocked,result.message);
+        return;
+      }
+      entry = result.entry;
+    } else if (!decisionDraft.note) {
       const rationale = event.target.elements.rationale;
       rationale.setCustomValidity('Enter the specialist rationale.');
       rationale.reportValidity();
       return;
     }
-    const item = activeCase();
     const previous = state.savedDecisions[item.id];
-    const entry = { ...decisionDraft, date:new Intl.DateTimeFormat('en-US',{ dateStyle:'medium' }).format(new Date()), scenario:state.scenario };
+    entry ??= { ...decisionDraft, date, scenario:state.scenario };
+    if (isProtected()) reviews.delete(item.id);
     state.savedDecisions[item.id] = { ...entry, history:[...(previous?.history || (previous ? [previous] : [])), entry] };
     state.messages = [];
     persist();
