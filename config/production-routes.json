@@ -20,7 +20,8 @@
     "ProviderTask",
     "UEPrototype",
     "blog11",
-    "helloflow"
+    "helloflow",
+    "claimwise"
   ],
   "pages": [
     {
@@ -148,6 +149,11 @@
       "path": "/writings/commitment-capacity/",
       "file": "writings/commitment-capacity/index.html",
       "title": "What Happens if Power Commitments Outlive Compute Contracts?"
+    },
+    {
+      "path": "/claimwise/",
+      "file": "claimwise/index.html",
+      "title": "clAIm — Prior authorization workspace"
     }
   ],
   "redirects": [
@@ -239,6 +245,11 @@
     {
       "source": "/kwatnoskiapgov",
       "destination": "/elections/",
+      "permanent": true
+    },
+    {
+      "source": "/claimwise",
+      "destination": "/claimwise/",
       "permanent": true
     }
   ],

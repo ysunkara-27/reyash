@@ -43,7 +43,7 @@ async function injectAnalytics(directory) {
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const path = resolve(directory, entry.name);
     if (entry.isDirectory()) await injectAnalytics(path);
-    else if (entry.name.endsWith('.html') && !path.includes('/stats/') && !path.includes('/loop/') && !path.includes('/UEPrototype/') && !path.includes('/ProviderTask/') && !path.includes('/blog11/') && !path.includes('/pipes/')) {
+    else if (entry.name.endsWith('.html') && !path.includes('/stats/') && !path.includes('/loop/') && !path.includes('/UEPrototype/') && !path.includes('/ProviderTask/') && !path.includes('/blog11/') && !path.includes('/pipes/') && !path.includes('/claimwise/')) {
       const html = await readFile(path, 'utf8');
       if (!html.includes('/js/analytics.js')) await writeFile(path, html.replace('</head>', '  <script defer src="/js/analytics.js"></script>\n</head>'));
     }

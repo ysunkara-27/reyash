@@ -105,6 +105,11 @@
       "source": "/kwatnoskiapgov",
       "destination": "/elections/",
       "permanent": true
+    },
+    {
+      "source": "/claimwise",
+      "destination": "/claimwise/",
+      "permanent": true
     }
   ],
   "rewrites": [
